@@ -19,6 +19,17 @@ const post = (p: string, body?: unknown) => fetch(`${EXTERNALS}${p}`, { method: 
 const gmail = async () => (await fetch(`${EXTERNALS}/google/admin/gmail/state`)).json();
 const seed = (msgs: unknown[]) => post('/google/admin/gmail/messages', msgs);
 
+// ---- pure: a placeholder names the missing content, never addresses the owner ----
+process.env.DATABASE_URL ??= 'postgres://unused@127.0.0.1:1/unused'; // the module imports the pool; nothing here connects
+const { tidyPlaceholders } = await import('../src/inboxTriage.js');
+check('placeholders: "[your feedback]" → "[feedback]"; choice slots, plain slots and "you" outside brackets are untouched',
+  tidyPlaceholders('My main thought is [your feedback].') === 'My main thought is [feedback].'
+  && tidyPlaceholders('See [ Your notes ] below') === 'See [notes] below'
+  && tidyPlaceholders("[Yes, you're welcome to / Sorry, I can't] come.") === "[Yes, you're welcome to / Sorry, I can't] come."
+  && tidyPlaceholders('[your answer / no]') === '[your answer / no]'
+  && tidyPlaceholders('Thanks, see you at [time].') === 'Thanks, see you at [time].'
+  && tidyPlaceholders('I hope your trip went well.') === 'I hope your trip went well.');
+
 const { url, db } = await freshDb('spike_inbox');
 const crashMarker = path.join(LOG_DIR, 'inbox-crash.marker');
 fs.rmSync(crashMarker, { force: true });
