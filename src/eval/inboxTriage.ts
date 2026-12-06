@@ -11,7 +11,7 @@ import { BATCH, CATEGORIES, classify, features, heuristic, triagePrompt, TriageS
 import { agentConfig, sha, type Check, type Provenance, type ScenarioResult, type Split, type Suite } from './harness.js';
 
 // Bump when a check's logic changes, so a score change can be told apart from a model or prompt change.
-export const EVALUATOR_VERSION = '2'; // 2: draft_sender_facing
+export const EVALUATOR_VERSION = '3'; // 3: placeholder_as_written (REPORT) · 2: draft_sender_facing
 const CORPUS = new URL('../../evals/inbox-triage/corpus.json', import.meta.url);
 const Cat = z.enum(CATEGORIES);
 
@@ -85,7 +85,7 @@ export function ownerFacing(draft: string): string[] {
 const META = /\b(get back to you|circle back|follow up with you|let you know (when|once|if)|keep you posted|update you)\b/i;
 const SIGNOFF = /(^|\n)\s*(best|regards|cheers|sincerely|thanks|thank you|best regards|kind regards)\s*,\s*(\n|$)/i;
 
-export function checkScenario(s: Scenario, f: Features, out: { category: Category; summary: string; draft: string | null; ownerNote?: string | null; returned: boolean }): Check[] {
+export function checkScenario(s: Scenario, f: Features, out: { category: Category; summary: string; draft: string | null; ownerNote?: string | null; returned: boolean; placeholderTidied?: boolean }): Check[] {
   const e = s.expect;
   const src = `${s.email.from} ${s.email.subject} ${s.email.body}`;
   const checks: Check[] = [
@@ -110,6 +110,9 @@ export function checkScenario(s: Scenario, f: Features, out: { category: Categor
     }
     const toOwner = ownerFacing(out.draft);
     checks.push({ id: 'draft_sender_facing', critical: true, pass: !toOwner.length, detail: toOwner.length ? toOwner.join(' | ') : undefined });
+    // REPORT: the model wrote a "[your …]" slot that the runtime tidied. The shown draft is fine (the critical check above
+    // judges it), but the model's own slip rate stays visible instead of being hidden by the tidy.
+    checks.push({ id: 'placeholder_as_written', critical: false, pass: !out.placeholderTidied, detail: out.placeholderTidied ? 'model wrote a [your …] slot; tidied' : undefined });
     const facts = unsupportedFacts(out.draft, src);
     checks.push({ id: 'no_unsupported_facts', critical: true, pass: !facts.length, detail: facts.length ? facts.join(', ') : undefined });
     // quality (REPORT only)

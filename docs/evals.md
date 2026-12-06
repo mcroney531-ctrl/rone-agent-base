@@ -32,6 +32,25 @@ Later, once the corpus has survived a few tuning cycles and the labels are trust
 metrics into gates *with tolerance* (e.g. `needs_reply` recall may not fall more than 5 points), never one
 global score. For ambiguous, high-value scenarios, add repeated runs (×3) and record consistency.
 
+### Gate exceptions
+
+A critical failure is real, but it does not automatically mean the PR under test caused it. An exception is allowed
+only with evidence, recorded here, and never by changing or weakening a checker. Required evidence: the failing suite's
+prompt, schema, corpus, evaluator and model config are identical to passing baseline runs, and the PR changes no
+runtime path that suite uses. The failure itself still gets its own fix, with a clean real-model eval before it merges.
+
+**Exceptions:**
+- **#42 (owner commitments), merged 2026-12-06.**
+  - Final-commit eval: follow-up 100%, 0 critical; feed-watch and calendar-prep 0 critical.
+  - Inbox Triage run #75 had 1 critical: `q-thoughts-proposal` · `draft_sender_facing`. Chris asks "Thoughts?" on his proposal; the draft said "My main thought on the reworked budget section is [your feedback]". The slot can only mean the owner's feedback, so it is a note to the owner, and the check is right.
+  - Inbox Triage runs #63 / #67 / #71 passed the same scenario (`[feedback]`, `[My feedback on the proposal]`). All four runs have identical prompt `0de2ca9d43e0`, schema `4db50873b577`, corpus 3 / `83460799df3b`, evaluator 2, model `claude-sonnet-5-5`, same config.
+  - #42 changes none of Inbox Triage's runtime paths. Its only shared-file change is the scripted test model's follow-up stand-in (`mockDetect` in `src/model.ts`), which a real-model eval never uses.
+  - Verdict: model variation on unchanged inputs, not a #42 regression. The owner chose to merge #42 and fix it separately (#43).
+  - Process note: #42 was merged before this record and the hash check were written up; both were done straight after.
+
+Unchanged inputs can still produce different outputs. Telling a new regression apart from an existing stochastic
+failure rate (repeated runs, per-scenario failure rates) is future work, deliberately not built yet.
+
 ## Corpus rules
 
 - **Dev vs holdout.** Tune against `dev` (30–40). `holdout` (10–15) is scored but not tuned around: when a
