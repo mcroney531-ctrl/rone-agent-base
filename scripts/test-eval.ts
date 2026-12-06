@@ -15,6 +15,7 @@ const { url, db } = await freshDb('spike_eval');
 process.env.DATABASE_URL = url;
 delete process.env.ANTHROPIC_API_KEY; // the scripted model, never a paid one, in CI
 const { commitsToDeadline, ownerFacing, placeholders, unsupportedFacts, loadCorpus, inboxTriageSuite } = await import('../src/eval/inboxTriage.js');
+const { tidyPlaceholders } = await import('../src/inboxTriage.js');
 const { runSuite, score } = await import('../src/eval/harness.js');
 
 // ---- checks ----
@@ -26,6 +27,11 @@ check('deadline: acknowledging it is not', !commitsToDeadline('Yes, I can send t
 check('placeholders are counted', placeholders('Works for me at [time] on [day].') === 2 && placeholders('Yes, at [time].') === 1 && placeholders('Sure!') === 0);
 check('sender-facing: a bracket asking or telling the owner something is caught', ownerFacing('Happy to look at slides 4-9. [Can you make that deadline?]').length === 1
   && ownerFacing('Happy to help. [when you can send them]').length === 1 && ownerFacing('Sure. Note to self: confirm with Dana first.').length === 1);
+// Regression (eval run #75, Dec 6): the model's exact draft. The invariant stays blocking: "[your feedback]" in a reply
+// to "Thoughts?" can only mean the owner's feedback, i.e. a note to the owner inside a draft the sender reads.
+check('sender-facing regression: "[your feedback]" is caught; the runtime tidy fixes it; the fixed draft passes',
+  ownerFacing('Thanks for sending v2. My main thought on the reworked budget section is [your feedback].').length === 1
+  && ownerFacing(tidyPlaceholders('Thanks for sending v2. My main thought on the reworked budget section is [your feedback].')).length === 0);
 check('sender-facing: fill-in slots and one choice slot are fine', ownerFacing('Thanks for the invite! [Yes, I\'ll be there / Sorry, I can\'t make it].').length === 0
   && ownerFacing('[Yes, you\'re welcome to borrow it / Sorry, I can\'t lend it this weekend]. Let me know when.').length === 0
   && ownerFacing('Works for me at [time].').length === 0 && ownerFacing('Thanks, you made my day.').length === 0);

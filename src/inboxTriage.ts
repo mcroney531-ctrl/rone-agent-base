@@ -105,7 +105,9 @@ export function triagePrompt(owner: string, items: Features[]): string {
   ].join('\n');
 }
 
-export type Classified = { category: Category; summary: string; draft: string | null; ownerNote: string | null; returned: boolean };
+// placeholderTidied: the model's draft had a "[your …]" slot that tidyPlaceholders() fixed. Shown as is, the draft is
+// already correct; the flag keeps the model's own slip rate visible in the eval instead of hiding it.
+export type Classified = { category: Category; summary: string; draft: string | null; ownerNote: string | null; returned: boolean; placeholderTidied?: boolean };
 
 /**
  * The judgment layer: one model call for a batch, plus the rules applied to its answer. The workflow and the
@@ -130,9 +132,10 @@ export async function classify(model: LanguageModel, system: string, owner: stri
     // needs_reply requires a reachable person; a no-reply "needs reply" is something to act on instead.
     let category: Category = r?.category ?? 'fyi';
     if (category === 'needs_reply' && !f.canReply) category = 'action_required';
-    const draft = category === 'needs_reply' && r?.draft ? tidyPlaceholders(r.draft.trim()).slice(0, 4000) : null;
+    const raw = category === 'needs_reply' && r?.draft ? r.draft.trim() : null;
+    const draft = raw ? tidyPlaceholders(raw).slice(0, 4000) : null;
     const ownerNote = draft && r?.ownerNote?.trim() ? r.ownerNote.trim().slice(0, 300) : null;
-    out.set(f.ref, { category, summary: (r?.summary ?? f.subject).trim().slice(0, 200), draft, ownerNote, returned: Boolean(r) });
+    out.set(f.ref, { category, summary: (r?.summary ?? f.subject).trim().slice(0, 200), draft, ownerNote, returned: Boolean(r), placeholderTidied: Boolean(raw && raw.slice(0, 4000) !== draft) });
   }
   return out;
 }
