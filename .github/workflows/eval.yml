@@ -1,0 +1,118 @@
+# Real-model eval of ONE exact commit. Started by hand from main; nothing here runs on a push or a pull request.
+# The commit's code runs with a model key, so it is trusted only after a person approves it: `preflight` (no secrets)
+# checks the request and that the approval gate is really in place, then `eval` waits for the owner's approval of the
+# commit named in its title. The key is the eval-only, spend-capped one, stored in the `model-eval` environment.
+# There is no production credential here, and the database is an empty container. See docs/evals.md.
+name: Eval
+run-name: Eval ${{ inputs.suite }} at ${{ inputs.commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full 40-character commit SHA to evaluate (on a branch of this repository)
+        required: true
+        type: string
+      suite:
+        description: Suite
+        type: choice
+        options: [all, inbox-triage, calendar-prep, follow-up, feed-watch]
+        default: all
+
+permissions: {}
+
+concurrency:
+  group: eval
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read # the commit must be on one of this repository's branches
+      actions: read  # read the environment's protection rules
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the request and the approval gate
+        env:
+          COMMIT: ${{ inputs.commit }}
+          PRIVATE: ${{ github.event.repository.private }}
+          OWNER: ${{ github.repository_owner }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stop() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/main ] || stop "Start this workflow from main."
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || stop "Give the full 40-character commit SHA, not a branch or a short SHA."
+          # A fork's commits can be fetched by SHA too, so require one of our own branches.
+          [ -n "$(git branch -r --contains "$COMMIT" 2>/dev/null)" ] || stop "That commit is not on a branch of this repository."
+          # GitHub may ignore required reviewers on a private repository, so stop instead of running unapproved.
+          [ "$PRIVATE" = false ] || stop "The repository is private: re-check how approval works before running evals."
+          env="repos/$GITHUB_REPOSITORY/environments/model-eval"
+          gh api "$env" > "$RUNNER_TEMP/env.json" || stop "The model-eval environment does not exist or can't be read."
+          jq -e --arg o "$OWNER" '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[].reviewer.login] == [$o]' \
+            "$RUNNER_TEMP/env.json" > /dev/null || stop "model-eval must have the repository owner as its only required reviewer."
+          gh api "$env/deployment-branch-policies" > "$RUNNER_TEMP/branches.json" || stop "model-eval must be limited to selected branches."
+          jq -e '[.branch_policies[].name] == ["main"]' "$RUNNER_TEMP/branches.json" > /dev/null || stop "model-eval must be limited to main."
+          {
+            echo "### Waiting for approval of \`$COMMIT\`"
+            echo "Approving runs this commit's code with the eval model key. Review it first:"
+            echo "[commit]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$COMMIT) · [all changes from main]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$COMMIT)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  eval:
+    name: Real model at ${{ inputs.commit }}
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: model-eval
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['127.0.0.1:5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      # No dependency cache: this job runs on main's behalf, and unmerged code must not be able to fill main's cache.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Run the eval
+        env:
+          DATABASE_URL: postgres://postgres@127.0.0.1:5432/postgres
+          ANTHROPIC_API_KEY: ${{ secrets.EVAL_ANTHROPIC_API_KEY }}
+          COMMIT: ${{ inputs.commit }}
+          SUITE: ${{ inputs.suite }}
+        run: |
+          [ "$(git rev-parse HEAD)" = "$COMMIT" ] || { echo "::error::Checked out a different commit."; exit 1; }
+          mkdir -p "$RUNNER_TEMP/eval"
+          node --import tsx src/eval/run.ts "$SUITE" --out "$RUNNER_TEMP/eval" > "$RUNNER_TEMP/eval/report.txt" 2>&1
+      # The repository is public, so its logs and artifacts are too. Nothing is shown until it passes this check.
+      - name: Check the output for credentials, then show it
+        id: output
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/eval"
+          if grep -rqE 'sk-ant-|gh[pousr]_[A-Za-z0-9]{20}|eyJ[A-Za-z0-9_-]{20}|supabase\.(co|com)|postgres(ql)?://[^ "]*:[^ "]*@' .; then
+            echo "::error::The output looks like it contains a credential or a hosted database address, so it is not published."; exit 1
+          fi
+          cat report.txt
+          { echo '```'; cat report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.output.outcome == 'success'
+        with:
+          name: eval-${{ inputs.commit }}
+          path: ${{ runner.temp }}/eval
+          retention-days: 90

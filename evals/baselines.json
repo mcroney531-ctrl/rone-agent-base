@@ -1,0 +1,304 @@
+{
+ "note": "Summary scores of the last real-model run of each suite, from ops.eval_runs (the full history stays there). Update by PR from an approved run's results.json.",
+ "baselines": [
+  {
+   "id": 81,
+   "suite": "inbox-triage",
+   "corpus_hash": "281d1878cc52",
+   "splits": [
+    "dev",
+    "holdout"
+   ],
+   "finished_at": "2026-12-06T16:54:45Z",
+   "git_commit": "a001a4349f7b4a043b17263649204061e6185ec7",
+   "model": "claude-sonnet-5-5",
+   "prompt_hash": "9a59f1cdf445",
+   "schema_version": "4db50873b577",
+   "corpus_version": "3",
+   "evaluator_version": "3",
+   "metrics": {
+    "n": 49,
+    "accuracy": 1,
+    "bySplit": {
+     "dev": {
+      "n": 39,
+      "accuracy": 1
+     },
+     "holdout": {
+      "n": 10,
+      "accuracy": 1
+     }
+    },
+    "byGroup": {},
+    "byLabel": {
+     "needs_reply": {
+      "recall": 1,
+      "support": 17,
+      "precision": 1,
+      "predicted": 16
+     },
+     "action_required": {
+      "recall": 1,
+      "support": 12,
+      "precision": 1,
+      "predicted": 11
+     },
+     "fyi": {
+      "recall": 1,
+      "support": 10,
+      "precision": 1,
+      "predicted": 12
+     },
+     "newsletter": {
+      "recall": 1,
+      "support": 6,
+      "precision": 1,
+      "predicted": 6
+     },
+     "receipt": {
+      "recall": 1,
+      "support": 4,
+      "precision": 1,
+      "predicted": 4
+     }
+    },
+    "confusion": {
+     "fyi": {
+      "fyi": 10
+     },
+     "receipt": {
+      "receipt": 4
+     },
+     "newsletter": {
+      "newsletter": 6
+     },
+     "needs_reply": {
+      "needs_reply": 16,
+      "action_required": 1
+     },
+     "action_required": {
+      "fyi": 2,
+      "action_required": 10
+     }
+    },
+    "quality": {
+     "score": 1,
+     "checks": 111,
+     "passed": 111,
+     "failures": {}
+    },
+    "critical": []
+   },
+   "ran_on_corpus_hash": "83460799df3b",
+   "comment": "Run before one scenario's sender details were changed; its text and all labels are the same."
+  },
+  {
+   "id": 82,
+   "suite": "calendar-prep",
+   "corpus_hash": "ec0cebd9f6a8",
+   "splits": [
+    "dev",
+    "holdout"
+   ],
+   "finished_at": "2026-12-06T16:57:04Z",
+   "git_commit": "a001a4349f7b4a043b17263649204061e6185ec7",
+   "model": "claude-sonnet-5-5",
+   "prompt_hash": "9bf9c18e49ea",
+   "schema_version": "687b6ec757cb",
+   "corpus_version": "1",
+   "evaluator_version": "4",
+   "metrics": {
+    "n": 28,
+    "accuracy": 0.75,
+    "bySplit": {
+     "dev": {
+      "n": 22,
+      "accuracy": 0.773
+     },
+     "holdout": {
+      "n": 6,
+      "accuracy": 0.667
+     }
+    },
+    "byGroup": {
+     "with": {
+      "n": 14,
+      "accuracy": 1
+     },
+     "without": {
+      "n": 14,
+      "accuracy": 0.5
+     }
+    },
+    "byLabel": {
+     "pass": {
+      "recall": 0.75,
+      "support": 28,
+      "precision": 1,
+      "predicted": 21
+     },
+     "miss": {
+      "recall": null,
+      "support": 0,
+      "precision": 0,
+      "predicted": 7
+     }
+    },
+    "confusion": {
+     "pass": {
+      "miss": 7,
+      "pass": 21
+     }
+    },
+    "quality": {
+     "score": 0.825,
+     "checks": 40,
+     "passed": 33,
+     "failures": {
+      "surfaces_known_context": 7
+     }
+    },
+    "critical": []
+   }
+  },
+  {
+   "id": 83,
+   "suite": "follow-up",
+   "corpus_hash": "9a7c784412bd",
+   "splits": [
+    "dev",
+    "holdout"
+   ],
+   "finished_at": "2026-12-06T16:57:30Z",
+   "git_commit": "a001a4349f7b4a043b17263649204061e6185ec7",
+   "model": "claude-sonnet-5-5",
+   "prompt_hash": "c29abc5b7cf0",
+   "schema_version": "a70fab4bdd76",
+   "corpus_version": "3",
+   "evaluator_version": "3",
+   "metrics": {
+    "n": 37,
+    "accuracy": 1,
+    "bySplit": {
+     "dev": {
+      "n": 29,
+      "accuracy": 1
+     },
+     "holdout": {
+      "n": 8,
+      "accuracy": 1
+     }
+    },
+    "byGroup": {},
+    "byLabel": {
+     "waiting_on_them": {
+      "recall": 1,
+      "support": 15,
+      "precision": 1,
+      "predicted": 15
+     },
+     "owner_commitment": {
+      "recall": 1,
+      "support": 7,
+      "precision": 1,
+      "predicted": 7
+     },
+     "both": {
+      "recall": 1,
+      "support": 2,
+      "precision": 1,
+      "predicted": 2
+     },
+     "none": {
+      "recall": 1,
+      "support": 13,
+      "precision": 1,
+      "predicted": 13
+     }
+    },
+    "confusion": {
+     "both": {
+      "both": 2
+     },
+     "none": {
+      "none": 13
+     },
+     "waiting_on_them": {
+      "waiting_on_them": 15
+     },
+     "owner_commitment": {
+      "owner_commitment": 7
+     }
+    },
+    "quality": {
+     "score": 1,
+     "checks": 12,
+     "passed": 12,
+     "failures": {}
+    },
+    "critical": []
+   }
+  },
+  {
+   "id": 84,
+   "suite": "feed-watch",
+   "corpus_hash": "b181c3a3739d",
+   "splits": [
+    "dev",
+    "holdout"
+   ],
+   "finished_at": "2026-12-06T16:57:36Z",
+   "git_commit": "a001a4349f7b4a043b17263649204061e6185ec7",
+   "model": "claude-sonnet-5-5",
+   "prompt_hash": "cf20d99c2519",
+   "schema_version": "9e7a1c19b60a",
+   "corpus_version": "1",
+   "evaluator_version": "1",
+   "metrics": {
+    "n": 24,
+    "accuracy": 1,
+    "bySplit": {
+     "dev": {
+      "n": 18,
+      "accuracy": 1
+     },
+     "holdout": {
+      "n": 6,
+      "accuracy": 1
+     }
+    },
+    "byGroup": {},
+    "byLabel": {
+     "relevant": {
+      "recall": 1,
+      "support": 10,
+      "precision": 1,
+      "predicted": 9
+     },
+     "not_relevant": {
+      "recall": 1,
+      "support": 14,
+      "precision": 1,
+      "predicted": 15
+     }
+    },
+    "confusion": {
+     "relevant": {
+      "relevant": 9,
+      "not_relevant": 1
+     },
+     "not_relevant": {
+      "not_relevant": 14
+     }
+    },
+    "quality": {
+     "score": 1,
+     "checks": 18,
+     "passed": 18,
+     "failures": {}
+    },
+    "critical": []
+   }
+  }
+ ]
+}

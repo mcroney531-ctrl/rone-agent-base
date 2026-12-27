@@ -37,43 +37,37 @@ export interface Suite {
   run(splits: Split[]): Promise<ScenarioResult[]>;
 }
 
-// Agent config (model + instructions) a suite evaluates. Normally read from ops.agents; the runner can set a
-// preview: the rows a PR's migrations WOULD produce, read inside a rolled-back transaction (src/eval/run.ts),
-// so an eval never mutates the production schema ahead of the worker that understands it.
-let agentPreview: Map<string, { model: string; instructions: string }> | null = null;
-export function setAgentPreview(rows: { id: string; model: string; instructions: string }[] | null) {
-  agentPreview = rows ? new Map(rows.map((r) => [r.id, { model: r.model, instructions: r.instructions }])) : null;
-}
+// Agent config (model + instructions) a suite evaluates: the rows this commit's own migrations produce.
 export async function agentConfig(db: pg.Pool, id: string): Promise<{ model: string; instructions: string }> {
-  const p = agentPreview?.get(id);
-  if (p) return p;
   const { rows: [a] } = await db.query(`select model, instructions from ops.agents where id = $1`, [id]);
   if (!a) throw new Error(`agent ${id} not found`);
   return a;
 }
 
 /**
- * The agent rows this commit's migrations WOULD produce (a PR may add an agent or change its prompt), read by
- * applying every migration inside a transaction that is then ROLLED BACK. Short lock timeout: a dry run must
- * never stall the live worker; if it can't get a lock it gives up and the suites use the live rows.
+ * An eval runs only against a throwaway database on the same machine, never a hosted one (R31). The host must be
+ * a loopback name in the URL itself; query parameters are refused because pg lets `?host=` override it.
  */
-export async function previewAgents(pool: pg.Pool): Promise<{ id: string; model: string; instructions: string }[] | null> {
+export function assertThrowawayDb(url: string | undefined): void {
+  let u: URL;
+  try { u = new URL(url ?? ''); } catch { throw new Error('eval needs DATABASE_URL to be a local throwaway Postgres'); }
+  if (!/^postgres(ql)?:$/.test(u.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) || u.search) {
+    throw new Error('eval refuses this DATABASE_URL: only a throwaway Postgres on this machine is allowed'); // never print the URL
+  }
+}
+
+/** Builds the schema and agent rows from sql/ alone. Any failure stops the eval: there is nothing to fall back to. */
+export async function buildSchema(db: pg.Pool): Promise<void> {
   const dir = new URL('../../sql/', import.meta.url);
   const files = fs.readdirSync(dir).filter((f) => /^\d{3}_.*\.sql$/.test(f)).sort();
-  const ordered = files.filter((f) => !f.startsWith('002_')); // views don't change agent rows (and need DBOS's tables)
-  const c = await pool.connect();
-  try {
-    await c.query(`begin; set local lock_timeout = '3s'; set local statement_timeout = '30s'`);
-    for (const f of ordered) await c.query(fs.readFileSync(new URL(f, dir), 'utf8'));
-    const { rows } = await c.query(`select id, model, instructions from ops.agents`);
-    return rows;
-  } catch (e) {
-    console.warn(`[eval] migration preview failed, using live agent rows: ${(e as Error).message}`);
-    return null;
-  } finally {
-    await c.query('rollback').catch(() => undefined);
-    c.release();
-  }
+  // 002 is views over DBOS's own tables, which an eval doesn't have; it changes no agent row.
+  for (const f of files.filter((x) => !x.startsWith('002_'))) await db.query(fs.readFileSync(new URL(f, dir), 'utf8'));
+}
+
+// Baselines kept in the repo (evals/baselines.json), because each eval's database starts empty.
+export type RecordedBaseline = { id: number; suite: string; corpus_hash: string; splits: Split[]; metrics: Metrics; [k: string]: unknown };
+export function recordedBaselines(): RecordedBaseline[] {
+  return JSON.parse(fs.readFileSync(new URL('../../evals/baselines.json', import.meta.url), 'utf8')).baselines;
 }
 
 export const sha = (s: string, n = 12) => createHash('sha256').update(s).digest('hex').slice(0, n);
@@ -137,7 +131,7 @@ export function score(results: ScenarioResult[], labels: readonly string[]): Met
 export type RunOutcome = { runId: number; status: 'passed' | 'failed'; metrics: Metrics; baseline: { id: number; metrics: Metrics } | null; report: string };
 
 /** Runs a suite end to end and records it. Never throws for a failed eval; throws only if it could not run. */
-export async function runSuite(db: pg.Pool, suite: Suite, splits: Split[]): Promise<RunOutcome> {
+export async function runSuite(db: pg.Pool, suite: Suite, splits: Split[], recorded: RecordedBaseline[] = []): Promise<RunOutcome> {
   const p = await suite.provenance();
   const { rows: [run] } = await db.query(
     `insert into ops.eval_runs (suite, git_commit, prompt_hash, model, model_config, schema_version, corpus_version, corpus_hash, evaluator_version, splits)
@@ -153,7 +147,7 @@ export async function runSuite(db: pg.Pool, suite: Suite, splits: Split[]): Prom
         [run.id, r.id, r.split, r.expected, r.output, r.predicted !== null && r.expected.acceptable.includes(r.predicted), JSON.stringify(r.checks)],
       );
     }
-    // Baseline: the previous finished run of this suite over the same corpus and splits.
+    // Baseline: the previous finished run of this suite over the same corpus and splits, else the one kept in the repo.
     const { rows: [b] } = await db.query(
       `select id, metrics from ops.eval_runs where suite = $1 and id < $2 and status in ('passed', 'failed')
          and corpus_hash = $3 and splits = $4 order by id desc limit 1`, [suite.name, run.id, p.corpusHash, splits]);
@@ -162,7 +156,8 @@ export async function runSuite(db: pg.Pool, suite: Suite, splits: Split[]): Prom
       `update ops.eval_runs set status = $2, finished_at = now(), metrics = $3, critical_failures = $4, baseline_run_id = $5 where id = $1`,
       [run.id, status, metrics, metrics.critical.length, b?.id ?? null],
     );
-    const baseline = b ? { id: Number(b.id), metrics: b.metrics as Metrics } : null;
+    const kept = recorded.find((r) => r.suite === suite.name && r.corpus_hash === p.corpusHash && r.splits.join() === splits.join());
+    const baseline = b ? { id: Number(b.id), metrics: b.metrics as Metrics } : kept ? { id: kept.id, metrics: kept.metrics } : null;
     return { runId: Number(run.id), status, metrics, baseline, report: report(suite.name, Number(run.id), p, metrics, baseline) };
   } catch (e) {
     await db.query(`update ops.eval_runs set status = 'error', finished_at = now(), error = $2 where id = $1`, [run.id, String((e as Error).message).slice(0, 2000)]);

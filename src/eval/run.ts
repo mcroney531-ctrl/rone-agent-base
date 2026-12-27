@@ -1,41 +1,61 @@
-// Eval runner: node --import tsx src/eval/run.ts <suite|all> [--split dev|holdout|all]
-// Deployed as its own Railway service (run once, then exit), so an eval never competes with the live worker.
+// Eval runner: node --import tsx src/eval/run.ts <suite|all> [--split dev|holdout|all] [--scripted] [--out <dir>]
+// Runs once against a throwaway local Postgres it fills from sql/, then exits. It never needs, and refuses, a hosted
+// database. Real-model runs happen in GitHub Actions (.github/workflows/eval.yml) after the owner approves the commit.
+//   --scripted  use the scripted model instead of a paid one (a missing key is otherwise an error, never a silent mock)
+//   --out       also write every run and scenario result to <dir>/results.json
 // Exit code: 0 passed, 1 a critical invariant failed (BLOCK), 2 an eval could not run.
 import fs from 'node:fs';
-import { pool } from '../db.js';
-import { previewAgents, runSuite, setAgentPreview, type Split, type Suite } from './harness.js';
+import path from 'node:path';
+import { pool } from '../db.js'; // lazy: nothing connects until the first query, after the guard below
+import { assertThrowawayDb, buildSchema, recordedBaselines, runSuite, type Split, type Suite } from './harness.js';
 import { inboxTriageSuite } from './inboxTriage.js';
 import { calendarPrepSuite } from './calendarPrep.js';
 import { followUpSuite } from './followUp.js';
 import { feedWatchSuite } from './feedWatch.js';
+import type pg from 'pg';
 
-const SUITES: Record<string, (db: typeof pool) => Suite> = {
+const SUITES: Record<string, (db: pg.Pool) => Suite> = {
   'inbox-triage': (db) => inboxTriageSuite(db),
   'calendar-prep': (db) => calendarPrepSuite(db),
   'follow-up': (db) => followUpSuite(db),
   'feed-watch': (db) => feedWatchSuite(db),
 };
 
-const [name = 'all', ...rest] = process.argv.slice(2);
-const splitArg = rest[rest.indexOf('--split') + 1] ?? 'all';
-const splits: Split[] = rest.includes('--split') && splitArg !== 'all' ? [splitArg as Split] : ['dev', 'holdout'];
+const args = process.argv.slice(2);
+const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const name = args[0] && !args[0].startsWith('--') ? args[0] : 'all';
+const split = opt('--split') ?? 'all';
+const scripted = args.includes('--scripted');
+const out = opt('--out');
 
 let code = 0;
 try {
+  assertThrowawayDb(process.env.DATABASE_URL);
+  if (scripted) delete process.env.ANTHROPIC_API_KEY;
+  else if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY must be set for a real-model eval (or pass --scripted)');
+  if (!['all', 'dev', 'holdout'].includes(split)) throw new Error(`unknown split ${split}`);
+  const splits: Split[] = split === 'all' ? ['dev', 'holdout'] : [split as Split];
   const names = name === 'all' ? Object.keys(SUITES) : [name];
   for (const n of names) if (!SUITES[n]) throw new Error(`unknown suite ${n}; have: ${Object.keys(SUITES).join(', ')}`);
-  // The eval never changes the production schema. Its own tables (012, eval-owned) are the one exception.
-  await pool.query(`select pg_advisory_xact_lock(727274); ${fs.readFileSync(new URL('../../sql/012_evals.sql', import.meta.url), 'utf8')}`);
-  setAgentPreview(await previewAgents(pool));
+
+  await buildSchema(pool);
+  // Real scores are compared with real baselines only; the scripted model's scores mean nothing beside them.
+  const baselines = scripted ? [] : recordedBaselines();
   for (const n of names) {
     try {
-      const out = await runSuite(pool, SUITES[n](pool), splits);
-      console.log(`${out.report}\n`);
-      if (out.status !== 'passed') code = Math.max(code, 1);
+      const r = await runSuite(pool, SUITES[n](pool), splits, baselines);
+      console.log(`${r.report}\n`);
+      if (r.status !== 'passed') code = Math.max(code, 1);
     } catch (e) {
       console.error(`[eval] ${n} could not run:`, (e as Error).message);
       code = 2;
     }
+  }
+  if (out) {
+    fs.mkdirSync(out, { recursive: true });
+    const { rows: runs } = await pool.query(`select * from ops.eval_runs order by id`);
+    const { rows: results } = await pool.query(`select * from ops.eval_results order by run_id, scenario_id`);
+    fs.writeFileSync(path.join(out, 'results.json'), JSON.stringify({ runs, results }, null, 1));
   }
 } catch (e) {
   console.error('[eval] could not run:', (e as Error).message);
