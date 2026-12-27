@@ -13,7 +13,7 @@ import {
 import { deeperPrep } from './calendarPrep.js';
 import { briefView, setFeedback } from './briefs.js';
 import { listDevices, registerDevice, removeDevice, sendTest, startNotifier, vapidKeys } from './notify.js';
-import { agentAllowed, authenticate, callerLabel, publicAuthConfig } from './auth.js';
+import { OWNER_ONLY_ERROR, agentAllowed, authenticate, callerLabel, isOwner, publicAuthConfig, requiresOwner } from './auth.js';
 import { actOnAttention, AgentPausedError, assertNotPaused, attentionDetail, listAgents, listAttention, runAgentNow, setPaused } from './attention.js';
 import { markStopped, registerExecutor, startLivenessLoops, sweepDeadExecutors } from './recovery.js';
 import { checkGoogleConnection, completeGoogleAuth, ensureAgentOpsCalendar, ensureAgentOpsCalendars, startGoogleAuth } from './connections/google.js';
@@ -162,7 +162,7 @@ const server = http.createServer(async (req, res) => {
         .end(`<!doctype html><meta name="viewport" content="width=device-width"><title>Rone Agent Base</title><div style="font:16px/1.5 system-ui;max-width:640px;margin:32px auto;padding:0 16px">${body}</div>`);
     }
     // OAuth redirect target: necessarily public (the browser lands here from Google). It trusts only a
-    // single-use, unexpired `state` minted by an authenticated POST /connections/google.
+    // single-use, unexpired `state` minted when the owner starts Google consent (owner-only).
     if (req.method === 'GET' && url.pathname === '/oauth/google/callback') {
       const page = (status: number, msg: string) =>
         res.writeHead(status, { 'content-type': 'text/html; charset=utf-8' })
@@ -227,6 +227,7 @@ const server = http.createServer(async (req, res) => {
     if (auth.caller.kind === 'agent' && !agentAllowed(req.method, parts)) {
       return send(res, 403, { error: 'not permitted for this identity' });
     }
+    if (requiresOwner(req.method, parts) && !isOwner(auth.caller)) return send(res, 403, { error: OWNER_ONLY_ERROR });
     const by = callerLabel(auth.caller);
 
     // Which identity this request arrived as. Never echoes the token.
@@ -460,6 +461,8 @@ const server = http.createServer(async (req, res) => {
       }
       const verdict = String((await readJson(req)).verdict ?? '');
       if (!['useful', 'not_useful', 'dismissed', 'clear'].includes(verdict)) return send(res, 400, { error: 'verdict must be useful | not_useful | dismissed | clear' });
+      // These two withdraw the meeting's undecided hold, which is a rejection in effect.
+      if (['not_useful', 'dismissed'].includes(verdict) && !isOwner(auth.caller)) return send(res, 403, { error: OWNER_ONLY_ERROR });
       await setFeedback(briefId, eventId, verdict as 'clear', rows[0].title);
       return send(res, 200, { ok: true, verdict });
     }

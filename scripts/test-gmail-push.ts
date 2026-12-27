@@ -31,7 +31,8 @@ const { url, db } = await freshDb('spike_gmail_push');
 const triageLog = path.join(LOG_DIR, 'push-triage-calls.log');
 fs.rmSync(triageLog, { force: true });
 const env = {
-  API_TOKEN: 'api-secret', CONNECTION_KEY: randomBytes(32).toString('base64'),
+  API_TOKEN: 'api-secret', SUPABASE_URL: `${EXTERNALS}/supabase`, SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test', OWNER_EMAIL: 'owner@example.com',
+  CONNECTION_KEY: randomBytes(32).toString('base64'),
   GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret',
   GOOGLE_REDIRECT_URI: `http://127.0.0.1:${PORT}/oauth/google/callback`,
   GOOGLE_AUTH_URL: `${EXTERNALS}/google/auth`, GOOGLE_TOKEN_URL: `${EXTERNALS}/google/token`,
@@ -48,10 +49,12 @@ async function restart(extra: Record<string, string> = {}) {
   w = await startWorker({ id: `push-${++wid}`, port: PORT, dbUrl: url, env: { ...env, ...extra } });
 }
 
-const call = async (method: string, p: string, body?: unknown) => {
-  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { authorization: 'Bearer api-secret', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+const as = (token: string) => async (method: string, p: string, body?: unknown) => {
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: await r.json().catch(() => ({})) };
 };
+const call = as('api-secret');
+const asOwner = as('owner-session'); // approve, reject, edit and connecting Google are the owner's (src/auth.ts)
 const push = (messageId: string, opts: Record<string, string> = {}) => post('/pubsub/admin/push', {
   endpoint: `http://127.0.0.1:${PORT}/ingress/gmail`, aud: AUD, email: SA, emailAddress: 'Rone@example.com', historyId: '1', messageId, ...opts,
 }) as Promise<{ status: number }>;
@@ -77,7 +80,7 @@ const labelsOn = async (id: string) => ((await gmail()).messages.find((m: { id: 
 
 try {
   // ---- connect Google; the first (manual) run bootstraps the cursor and establishes the watch ----
-  const start = await call('POST', '/connections/google', { id: 'google:primary' });
+  const start = await asOwner('POST', '/connections/google', { id: 'google:primary' });
   await fetch((await fetch(start.body.authUrl, { redirect: 'manual' })).headers.get('location')!);
   const first = await manualRun();
   await runDone(first);

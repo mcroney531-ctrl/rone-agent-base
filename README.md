@@ -56,7 +56,7 @@ npm run externals &          # fake provider + MCP server on :7801
 EXECUTOR_ID=local-dev npm start   # deployed: run node directly, see below
 ```
 
-The seeded `spike-agent` runs every 30s and proposes 3 actions. Approve them:
+The seeded `spike-agent` runs every 30s and proposes 3 actions. Approve them (this works without a login only because no credentials are configured locally):
 
 ```bash
 curl -s localhost:7800/actions?status=pending_approval
@@ -80,7 +80,7 @@ t7 expects pgbouncer on `:6432` with `spike_t7_tx` / `spike_t7_sess` / `spike_t7
 ## Deploying to Railway (once the closeout's real-env checks pass)
 
 - **`DATABASE_URL`:** the Supabase **session pooler** (`…pooler.supabase.com:5432`) or the direct connection. The worker refuses port 6543 and any connection where LISTEN/NOTIFY doesn't round-trip.
-- **`API_TOKEN`:** required on Railway. Every request needs `Authorization: Bearer <token>`, because this API can approve external actions. Webhooks will also need provider signature checks before real use.
+- **`API_TOKEN`:** required on Railway. Every request needs either this token or the owner's login. The token can read, run and configure agents, but it can't approve, reject or edit an action or connect a Google account: those need the owner's login (`requiresOwner` in `src/auth.ts`). Webhooks will also need provider signature checks before real use.
 - **Executor identity:** one fresh ID per process, generated at boot. Railway deployment/replica IDs are recorded in `ops.executors` as metadata only. Never set `DBOS__VMID` or `EXECUTOR_ID` in production.
 - **Versioning:** the default `DBOS_VERSIONING=patching` gives DBOS a constant version. Guard step-order changes with `DBOS.patch()`.
 - **Start command:** `node --import tsx src/main.ts`, not `npm start`. npm doesn't pass SIGTERM through, so the drain never runs.

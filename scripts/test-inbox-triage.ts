@@ -47,10 +47,12 @@ const env = {
 await post('/google/admin/reset');
 let w: Worker = await startWorker({ id: 'inbox-1', port: PORT, dbUrl: url, env });
 
-const call = async (method: string, p: string, body?: unknown) => {
-  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { authorization: 'Bearer api-secret', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+const as = (token: string) => async (method: string, p: string, body?: unknown) => {
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: await r.json().catch(() => ({})) };
 };
+const call = as('api-secret');
+const asOwner = as('owner-session'); // approve, reject, edit and connecting Google are the owner's (src/auth.ts)
 let runSeq = 0;
 async function runTriage() {
   const r = await call('POST', '/agents/inbox-triage/run', { requestId: `r${++runSeq}` });
@@ -62,7 +64,7 @@ const actions = (kind: string) => all(db, `select id, target, status, decided_by
 
 try {
   // ---- connect Google, then simulate a connection made before Gmail was added (calendar scopes only) ----
-  const start = await call('POST', '/connections/google', { id: 'google:primary' });
+  const start = await asOwner('POST', '/connections/google', { id: 'google:primary' });
   await fetch((await fetch(start.body.authUrl, { redirect: 'manual' })).headers.get('location')!);
   await db.query(`update ops.connections set scopes = array_remove(scopes, 'https://www.googleapis.com/auth/gmail.modify') where id = 'google:primary'`);
 
@@ -76,7 +78,7 @@ try {
   check('a manual run while blocked fails clearly (connection_unavailable)', blockedRun.outcome === 'failed' && /missing access/.test(blockedRun.error_message), blockedRun);
 
   // Reconnect: consent now includes Gmail.
-  const again = await call('POST', '/connections/google', { id: 'google:primary' });
+  const again = await asOwner('POST', '/connections/google', { id: 'google:primary' });
   await fetch((await fetch(again.body.authUrl, { redirect: 'manual' })).headers.get('location')!);
   check('after Reconnect the agent is unblocked and the item is gone',
     (await health())['inbox-triage'] !== 'blocked' && !(await call('GET', '/attention')).body.some((i: { type: string }) => i.type === 'connection_problem'));
@@ -142,7 +144,7 @@ try {
   check('new mail is picked up incrementally through Gmail history', r3.outcome === 'succeeded' && (await items()).find((i) => i.message_id === 'q2')?.category === 'needs_reply', r3);
 
   // ---- approve the draft: the worker dies right after Gmail accepted it; the replacement must not draft again ----
-  const approve = await call('POST', `/attention/approval_needed/${drafts[0].id}/approve`, { requestId: 'tap-1' });
+  const approve = await asOwner('POST', `/attention/approval_needed/${drafts[0].id}/approve`, { requestId: 'tap-1' });
   check('approving a draft from the phone is accepted', approve.status === 200, approve);
   await waitFor('crash after draft created', () => w.proc.exitCode !== null || fs.existsSync(crashMarker), 30_000);
   await w.exited;
