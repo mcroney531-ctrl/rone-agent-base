@@ -53,7 +53,8 @@ const inbound = (id: string, threadId: string, from: string, subject: string, bo
 
 const { url, db } = await freshDb('spike_followup');
 const env = {
-  API_TOKEN: 'api-secret', CONNECTION_KEY: randomBytes(32).toString('base64'),
+  API_TOKEN: 'api-secret', SUPABASE_URL: `${EXTERNALS}/supabase`, SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test', OWNER_EMAIL: 'owner@example.com',
+  CONNECTION_KEY: randomBytes(32).toString('base64'),
   GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret',
   GOOGLE_REDIRECT_URI: `http://127.0.0.1:${PORT}/oauth/google/callback`,
   GOOGLE_AUTH_URL: `${EXTERNALS}/google/auth`, GOOGLE_TOKEN_URL: `${EXTERNALS}/google/token`,
@@ -62,10 +63,12 @@ const env = {
 };
 await post('/google/admin/reset');
 const w = await startWorker({ id: 'followup-1', port: PORT, dbUrl: url, env });
-const call = async (method: string, p: string, body?: unknown) => {
-  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { authorization: 'Bearer api-secret', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+const as = (token: string) => async (method: string, p: string, body?: unknown) => {
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: await r.json().catch(() => ({})) };
 };
+const call = as('api-secret');
+const asOwner = as('owner-session'); // approve, reject, edit and connecting Google are the owner's (src/auth.ts)
 let seq = 0;
 async function run(agent: string) {
   const r = await call('POST', `/agents/${agent}/run`, { requestId: `${agent}-${++seq}` });
@@ -76,7 +79,7 @@ const item = (threadId: string) => one(db, `select id::text, status, close_reaso
 const cards = async () => ((await call('GET', '/attention')).body as any[]).filter((i) => i.type === 'follow_up_due');
 
 try {
-  const start = await call('POST', '/connections/google', { id: 'google:primary' });
+  const start = await asOwner('POST', '/connections/google', { id: 'google:primary' });
   await fetch((await fetch(start.body.authUrl, { redirect: 'manual' })).headers.get('location')!);
 
   await post('/google/admin/gmail/messages', [
@@ -172,7 +175,7 @@ try {
   const approval = ((await call('GET', '/attention')).body as any[]).find((i) => i.type === 'approval_needed' && i.ref === action.id);
   check('Draft nudge proposes a gmail.draft that needs approval; the item waits 2 business days', nd.status === 202 && action.status === 'pending_approval'
     && i4.status === 'waiting' && i4.nudges === 1 && Boolean(approval) && /Follow-up: still waiting on/.test(approval?.summary ?? ''), { nd, action, i4, approval });
-  await call('POST', `/attention/approval_needed/${action.id}/approve`, { requestId: 'a1' });
+  await asOwner('POST', `/attention/approval_needed/${action.id}/approve`, { requestId: 'a1' });
   await waitFor('nudge draft executed', async () => (await one(db, `select status from ops.actions where id = $1`, [action.id])).status === 'executed', 20_000);
   const g = await gmail();
   const draft = g.drafts.find((d: any) => d.threadId === 'tw4');

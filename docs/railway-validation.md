@@ -25,7 +25,7 @@ The validator's result is the single `[validate] {...}` line in its deploy log.
 1. **smoke** (`VALIDATE_PHASE=smoke`). Checks:
    - Supabase boot: the LISTEN/NOTIFY probe passes, and DBOS migrations plus the ops schema apply
    - a manual run with the real model and the MCP tool loop
-   - proposals, approve all but one, executor effects
+   - proposals, and that `API_TOKEN` is refused (403) when it tries to decide them. They stay in Needs You: approve or reject them in the app to exercise the executor
    - provider stats
 
    The 10-minute schedule (`SPIKE_SCHEDULE`) also fires on its own; check the worker log for a `sched-agent-spike-agent-…` run.
@@ -34,7 +34,8 @@ The validator's result is the single `[validate] {...}` line in its deploy log.
    1. Set worker `HANG_IN_MARK_EXECUTED_MS=40000` and `DRAIN_TIMEOUT_MS=5000`, so executor work outlives the drain.
    2. Deploy the validator with `VALIDATE_PHASE=watch` and `WATCH_SECONDS=300`.
    3. About 60s in, set worker `SPIKE_CODE_VARIANT=2` (the patched code). This creates a new deployment; for 15s old and new overlap, then old gets SIGTERM.
-   4. Pass: every watched run and approved action ends terminal and succeeded, the old deployment's PENDING work is reaped by the new process, and old-code executor workflows show no `DBOS.patch-audit-before-call` step while new ones do.
+   4. While it runs, approve a few `spike-agent` proposals in the app; the validator can't, because approving needs the owner's login.
+   5. Pass: every watched run and approved action ends terminal and succeeded, the old deployment's PENDING work is reaped by the new process, and old-code executor workflows show no `DBOS.patch-audit-before-call` step while new ones do.
 4. **Measure shutdowns.** From the worker logs, take `SIGTERM: draining` → `drained, exiting` times across these deploys and set `drainingSeconds` / `DRAIN_TIMEOUT_MS` from them.
 
 ## After

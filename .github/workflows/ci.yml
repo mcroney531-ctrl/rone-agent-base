@@ -99,6 +99,11 @@ jobs:
           SUITE_LOG_DIR: ${{ runner.temp }}/suite-logs
         run: npx tsx scripts/test-mobile.ts
 
+      - name: Owner-only decisions (no token approves, rejects, edits or connects Google; automation unaffected)
+        env:
+          SUITE_LOG_DIR: ${{ runner.temp }}/suite-logs
+        run: npx tsx scripts/test-owner-only.ts
+
       - name: Scoped agent identity (claude-credentials, default-deny)
         env:
           SUITE_LOG_DIR: ${{ runner.temp }}/suite-logs

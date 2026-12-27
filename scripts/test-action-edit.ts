@@ -23,7 +23,8 @@ const { url, db } = await freshDb('spike_action_edit');
 const crashMarker = path.join(LOG_DIR, 'edit-crash.marker');
 fs.rmSync(crashMarker, { force: true });
 const env = {
-  API_TOKEN: 'api-secret', CONNECTION_KEY: randomBytes(32).toString('base64'),
+  API_TOKEN: 'api-secret', SUPABASE_URL: `${EXTERNALS}/supabase`, SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test', OWNER_EMAIL: 'owner@example.com',
+  CONNECTION_KEY: randomBytes(32).toString('base64'),
   GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret',
   GOOGLE_REDIRECT_URI: `http://127.0.0.1:${PORT}/oauth/google/callback`,
   GOOGLE_AUTH_URL: `${EXTERNALS}/google/auth`, GOOGLE_TOKEN_URL: `${EXTERNALS}/google/token`,
@@ -37,10 +38,12 @@ async function restart(extra: Record<string, string> = {}) {
   if (w.proc.exitCode === null && w.proc.signalCode === null) await w.kill();
   w = await startWorker({ id: `edit-${++wid}`, port: PORT, dbUrl: url, env: { ...env, ...extra } });
 }
-const call = async (method: string, p: string, body?: unknown) => {
-  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { authorization: 'Bearer api-secret', 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+const as = (token: string) => async (method: string, p: string, body?: unknown) => {
+  const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, body: await r.json().catch(() => ({})) };
 };
+const call = as('api-secret');
+const asOwner = as('owner-session'); // approve, reject, edit and connecting Google are the owner's (src/auth.ts)
 let seq = 0;
 async function triage() {
   const r = await call('POST', '/agents/inbox-triage/run', { requestId: `t${++seq}` });
@@ -52,7 +55,7 @@ const action = (id: string) => one(db, `select status, version, payload, propose
 const draftsFor = async (subject: string) => (await gmail()).drafts.filter((d: { subject: string }) => d.subject === `Re: ${subject}`);
 
 try {
-  const start = await call('POST', '/connections/google', { id: 'google:primary' });
+  const start = await asOwner('POST', '/connections/google', { id: 'google:primary' });
   await fetch((await fetch(start.body.authUrl, { redirect: 'manual' })).headers.get('location')!);
   await post('/google/admin/gmail/messages', [
     { id: 'e1', from: 'Dana Lee <dana@northwind.example>', subject: 'Lunch Thursday?', body: 'Are you free for lunch Thursday?' },
@@ -71,7 +74,7 @@ try {
 
   // ---- edit → persists server-side ----
   const mine = 'Thursday works. How about 12:30 at the usual place?';
-  const e1 = await call('PATCH', `/actions/${id}`, { version: 1, fields: { draft: mine } });
+  const e1 = await asOwner('PATCH', `/actions/${id}`, { version: 1, fields: { draft: mine } });
   check('saving an edit bumps the version and stores the owner text as the payload', e1.status === 200 && e1.body.version === 2 && e1.body.payload.draft === mine, e1);
   card = await draftCard('Lunch Thursday?');
   check('reload (a fresh GET): the edit persists; the card says it is the owner\'s edit', card?.edit?.version === 2 && card.edit.edited
@@ -83,12 +86,12 @@ try {
   check('the drill-in shows the edit, the AI original and who edited', facts['Draft (your edit)'] === mine && facts['Original draft (AI)'] === aiDraft && Boolean(facts.Edited), facts);
 
   // ---- stale screens can't overwrite or approve ----
-  const staleSave = await call('PATCH', `/actions/${id}`, { version: 1, fields: { draft: 'from an old screen' } });
+  const staleSave = await asOwner('PATCH', `/actions/${id}`, { version: 1, fields: { draft: 'from an old screen' } });
   check('a save from a stale screen (old version) is refused: 409 stale, nothing changes', staleSave.status === 409 && staleSave.body.reason === 'stale' && (await action(id)).payload.draft === mine, staleSave);
-  const staleApprove = await call('POST', `/attention/approval_needed/${id}/approve`, { requestId: 'stale-1', version: 1 });
+  const staleApprove = await asOwner('POST', `/attention/approval_needed/${id}/approve`, { requestId: 'stale-1', version: 1 });
   check('an approve from a stale screen is refused and the action stays pending', staleApprove.status === 409 && /changed since/.test(staleApprove.body.message) && (await action(id)).status === 'pending_approval', staleApprove);
-  const bad = await call('PATCH', `/actions/${id}`, { version: 2, fields: { to: 'attacker@evil.example' } });
-  const empty = await call('PATCH', `/actions/${id}`, { version: 2, fields: { draft: '   ' } });
+  const bad = await asOwner('PATCH', `/actions/${id}`, { version: 2, fields: { to: 'attacker@evil.example' } });
+  const empty = await asOwner('PATCH', `/actions/${id}`, { version: 2, fields: { draft: '   ' } });
   check('only declared fields can be edited (the recipient is not), and the reply can\'t be emptied', bad.status === 400 && empty.status === 400 && (await action(id)).version === 2, { bad, empty });
 
   // ---- an agent refresh never overwrites the owner's edit ----
@@ -102,7 +105,7 @@ try {
 
   // ---- approve exactly the edited version → Gmail gets exactly that text, once, even across a crash ----
   await restart({ CRASH_AFTER_PROVIDER_CALL: crashMarker, CRASH_AFTER_PROVIDER_CALL_ACTION: 'gmail.draft' });
-  const ok = await call('POST', `/attention/approval_needed/${id}/approve`, { requestId: 'ok-1', version: 2 });
+  const ok = await asOwner('POST', `/attention/approval_needed/${id}/approve`, { requestId: 'ok-1', version: 2 });
   check('approving with the current version is accepted', ok.status === 200, ok);
   await waitFor('worker died right after Gmail accepted the draft', () => fs.existsSync(crashMarker) && (w.proc.exitCode !== null || w.proc.signalCode !== null), 30_000);
   await restart();
@@ -110,20 +113,20 @@ try {
   const drafts = await draftsFor('Lunch Thursday?');
   check('crash after Gmail accepted it, then recovery: exactly ONE draft, containing exactly the owner\'s text', drafts.length === 1 && drafts[0].body === mine, drafts);
   check('…and the AI text was never sent to Gmail', !(await gmail()).drafts.some((d: { body: string }) => d.body === aiDraft));
-  const after = await call('PATCH', `/actions/${id}`, { version: 2, fields: { draft: 'too late' } });
+  const after = await asOwner('PATCH', `/actions/${id}`, { version: 2, fields: { draft: 'too late' } });
   check('once approved, the payload is frozen (edit → 409 decided)', after.status === 409 && after.body.reason === 'decided' && (await action(id)).payload.draft === mine, after);
 
   // ---- an unedited approve still works, and still carries a version check ----
   const c2 = (await draftCard('Quick favor?'))!;
-  await call('POST', `/attention/approval_needed/${c2.edit!.actionId}/approve`, { requestId: 'ok-2', version: c2.edit!.version });
+  await asOwner('POST', `/attention/approval_needed/${c2.edit!.actionId}/approve`, { requestId: 'ok-2', version: c2.edit!.version });
   await waitFor('unedited executed', async () => (await action(c2.edit!.actionId)).status === 'executed', 30_000);
   check('approving without editing sends the AI draft as before; no proposed_payload recorded', (await draftsFor('Quick favor?'))[0]?.body === c2.edit!.fields[0].value
     && (await action(c2.edit!.actionId)).proposed_payload === null);
 
   // ---- reject still rejects, even after an edit ----
   const c3 = (await draftCard('Coffee next week?'))!;
-  await call('PATCH', `/actions/${c3.edit!.actionId}`, { version: 1, fields: { draft: 'Sure, Tuesday?' } });
-  const rj = await call('POST', `/attention/approval_needed/${c3.edit!.actionId}/reject`, { requestId: 'rj-1' });
+  await asOwner('PATCH', `/actions/${c3.edit!.actionId}`, { version: 1, fields: { draft: 'Sure, Tuesday?' } });
+  const rj = await asOwner('POST', `/attention/approval_needed/${c3.edit!.actionId}/reject`, { requestId: 'rj-1' });
   check('reject after an edit rejects the whole action: nothing reaches Gmail', rj.status === 200 && (await action(c3.edit!.actionId)).status === 'rejected'
     && (await draftsFor('Coffee next week?')).length === 0, rj);
 

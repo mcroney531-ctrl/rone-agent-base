@@ -1,7 +1,7 @@
 // Production-validation driver. Runs as its own Railway service on the private network (the build
 // sandbox cannot reach *.up.railway.app). Each phase logs one `[validate] {...}` JSON result line,
 // then the process idles so Railway doesn't restart it. Pick a phase with VALIDATE_PHASE:
-//   smoke   real Supabase + real model: run, 3 proposals, approve 2 / reject 1, executor effects
+//   smoke   real Supabase + real model: run, proposals, and proof that API_TOKEN can't decide them (403)
 //   crash   hard-kill the worker mid-agent-loop; Railway restarts it; new process takes over
 //   watch   keep in-flight work going for WATCH_SECONDS while the operator redeploys the worker
 //           (e.g. SPIKE_CODE_VARIANT 1 → 2 with a short drain); then audit every run and action
@@ -57,19 +57,18 @@ async function smoke() {
   const done = await until('reasoning run terminal', async () => { const r = await runRow(wf); return terminal(r?.run_state) && r; }, 240_000);
   const steps = (await api('GET', `/admin/steps/${encodeURIComponent(wf)}`)).body;
   const acts = await actionsOf(wf);
+  // Deciding is the owner's (src/auth.ts): the token must be refused and the proposals left pending for the app.
   const decided: Record<string, number> = {};
   for (const [i, a] of acts.entries()) {
     const op = i === acts.length - 1 && acts.length > 1 ? 'reject' : 'approve';
     decided[`${a.logical_action}:${op}`] = (await api('POST', `/actions/${a.id}/${op}`, { by: 'validator' })).status;
   }
-  const settled = await until('executors settled', async () => {
-    const now = await actionsOf(wf);
-    return now.every((a) => ['executed', 'rejected', 'failed'].includes(a.status)) && now;
-  }, 120_000).catch((e) => ({ ms: -1, value: String(e.message) }));
+  const after = await actionsOf(wf);
   report({
-    ok: done.value.run_state === 'succeeded' && acts.length > 0 && Array.isArray(settled.value) && settled.value.every((a: any) => a.status !== 'failed'),
+    ok: done.value.run_state === 'succeeded' && acts.length > 0
+      && Object.values(decided).every((s) => s === 403) && after.every((a) => a.status === 'pending_approval'),
     workflow: wf, runMs: done.ms, run: done.value, stepNames: Array.isArray(steps) ? steps.map((s: any) => s.name) : steps,
-    proposed: acts.map((a) => a.logical_action), decided, settled: settled.value, settleMs: settled.ms,
+    proposed: acts.map((a) => a.logical_action), decided, after: after.map((a) => a.status),
     provider: (await api('GET', '/admin/provider/stats')).body, healthBefore: health0.body?.agents, healthAfter: (await api('GET', '/health')).body,
   });
 }
@@ -110,8 +109,11 @@ async function watch() {
     const live = (await api('GET', '/livez')).body?.executor;
     if (live) seenExecutors.add(live);
     try { wfs.push(await run(`watch-${Date.now()}`)); } catch (e) { console.log(`[validate] trigger error during watch: ${(e as Error).message}`); }
-    const pending = ((await api('GET', '/actions?status=pending_approval')).body ?? []) as any[];
-    for (const a of pending.slice(0, 2)) if ((await api('POST', `/actions/${a.id}/approve`, { by: 'validator' })).status === 200) approvals.push(a.idempotency_key);
+    // The owner approves spike-agent proposals in the app during the watch; this only follows them.
+    const approved = ((await api('GET', '/actions')).body ?? []) as any[];
+    for (const a of approved) {
+      if (a.agent_id === AGENT && ['approved', 'executed'].includes(a.status) && Date.parse(a.created_at) >= t0 && !approvals.includes(a.idempotency_key)) approvals.push(a.idempotency_key);
+    }
     await sleep(15_000);
   }
   const settle = await until('all watched runs and approved actions terminal', async () => {

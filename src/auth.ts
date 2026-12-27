@@ -1,10 +1,13 @@
-// Who may call the API. Two kinds of caller:
-//   machine  — `Authorization: Bearer <API_TOKEN>` (scripts, CI, curl)
+// Who may call the API:
+//   machine  — `Authorization: Bearer <API_TOKEN>` (scripts, CI, curl). It can read, run and configure agents, but
+//              never makes the owner's decisions: see requiresOwner() below.
 //   owner    — a Supabase Auth session (magic link on the phone). Supabase proves the email;
 //              we then allow exactly one email (OWNER_EMAIL). Anyone else with a valid session gets 403.
 //   agent    — `Authorization: Bearer <CREDENTIALS_AGENT_TOKEN>`: the scoped identity Claude uses to maintain the
 //              credential inventory. Default-deny: it may call only the routes in AGENT_ALLOWED; everything else 403.
 //              The token is attached by the Claude environment's network-secret proxy, so Claude never holds it.
+//   local    — no credentials configured at all (a laptop, the failure suite). Open, including owner decisions. It
+//              can't happen on Railway: main.ts refuses to boot there without API_TOKEN.
 // Tokens are verified by asking Supabase Auth itself (GET /auth/v1/user), so this works with both
 // legacy HS256 and asymmetric signing keys and never needs a JWT secret here.
 import http from 'node:http';
@@ -27,7 +30,7 @@ export function publicAuthConfig() {
   return { supabaseUrl: SUPABASE_URL ?? null, supabaseKey: SUPABASE_KEY ?? null };
 }
 
-export type Caller = { kind: 'machine' } | { kind: 'owner'; email: string } | { kind: 'agent'; id: typeof AGENT_ID };
+export type Caller = { kind: 'machine' } | { kind: 'local' } | { kind: 'owner'; email: string } | { kind: 'agent'; id: typeof AGENT_ID };
 export type AuthResult = { ok: true; caller: Caller } | { ok: false; status: 401 | 403; error: string };
 
 function bearerIs(header: string, token: string | undefined): boolean {
@@ -62,6 +65,23 @@ export function agentAllowed(method: string | undefined, parts: string[]): boole
   });
 }
 
+// ---- owner decisions ----
+// Approving, rejecting or editing a proposed action, and connecting a Google account, are the owner's alone. No
+// token may do them, however the request is routed. The agents' own automation doesn't come through here: a
+// policy approval ('policy:auto') calls approveAndEnqueue() inside the workflow.
+const OWNER_ATTENTION_ACTIONS = new Set(['approve', 'reject', 'reauth']);
+export function requiresOwner(method: string | undefined, parts: string[]): boolean {
+  if (method === 'GET') return false; // no GET route decides anything
+  // Every write under /actions, so one added later is owner-only until someone decides otherwise.
+  if (parts[0] === 'actions') return true;
+  if (parts[0] === 'attention') return OWNER_ATTENTION_ACTIONS.has(parts[3] ?? '');
+  // Starting (or restarting) Google consent. Checking a connection, or its Agent Ops calendar, only uses the
+  // account the owner already connected.
+  return parts[0] === 'connections' && parts[1] === 'google' && parts.length === 2;
+}
+export const isOwner = (c: Caller) => c.kind === 'owner' || c.kind === 'local';
+export const OWNER_ONLY_ERROR = 'only the owner can do this: sign in to the app';
+
 // Short cache so a screen that makes five calls costs one Supabase round trip. Sessions revoked in
 // Supabase stop working here within CACHE_MS.
 const CACHE_MS = 60_000;
@@ -86,7 +106,7 @@ export async function authenticate(req: http.IncomingMessage): Promise<AuthResul
   // Checked first, so the agent token is never forwarded to Supabase as if it were a session.
   if (bearerIs(header, AGENT_TOKEN)) return { ok: true, caller: { kind: 'agent', id: AGENT_ID } };
   // Local dev with no API_TOKEN and no mobile auth: open, as before.
-  if (!API_TOKEN && !mobileAuthConfigured) return { ok: true, caller: { kind: 'machine' } };
+  if (!API_TOKEN && !mobileAuthConfigured) return { ok: true, caller: { kind: 'local' } };
   if (isApiToken(header)) return { ok: true, caller: { kind: 'machine' } };
   const token = /^Bearer (.+)$/.exec(header)?.[1];
   if (!token || !mobileAuthConfigured) return { ok: false, status: 401, error: 'unauthorized' };
