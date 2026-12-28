@@ -6,7 +6,7 @@ judgment layer (its real prompt, schema, batch size and configured model) over a
 scenarios, with no provider calls and no side effects, and records the result.
 
 ```
-corpus (evals/<agent>/corpus.json) → agent's real features/prompt/model code → checks → ops.eval_runs / ops.eval_results
+corpus (evals/<agent>/corpus.json) → agent's real features/prompt/model code → checks → report + results.json
 ```
 
 ## Policy
@@ -69,31 +69,46 @@ failure rate (repeated runs, per-scenario failure rates) is future work, deliber
 
 Every run records `git_commit`, `prompt_hash` (instructions + prompt template), `model`, `model_config`,
 `schema_version` (hash of the output schema), `corpus_version` + `corpus_hash`, `evaluator_version` (bump
-when a check's logic changes) and timestamps. The baseline is the previous run of the same suite over the same
-corpus and splits. So "did the prompt regress, or did the model/config or the labels change?" is answerable.
+when a check's logic changes) and timestamps. The baseline is the run of the same suite, corpus and splits kept in
+`evals/baselines.json`. So "did the prompt regress, or did the model/config or the labels change?" is answerable.
 
 ## Running
 
-The **`eval` Railway service** runs `node --import tsx src/eval/run.ts all` (every suite) once and exits (restart
-policy: never). It shares the worker's `ANTHROPIC_API_KEY` and `DATABASE_URL` by Railway variable reference
-(no copy of the secret, none in GitHub) and reads the agent's model and instructions from `ops.agents`, so
-it uses the deployed configuration. It is a separate process, so an eval never competes with scheduled work.
+A real-model eval runs in **GitHub Actions** (`.github/workflows/eval.yml`), on one exact commit, after the owner
+approves that commit. It has no production credential: the database is an empty Postgres container that lives for the
+run, the schema and prompts come from this commit's `sql/`, the scenarios from `evals/`.
 
-- It runs only when semantic behaviour can change: the service's watch paths are the agent's judgment code,
-  the model wiring, the eval code and corpus, and the SQL that seeds agent config (`src/inboxTriage.ts`,
-  `src/model.ts`, `src/calendarPrep.ts`, `src/retrieval.ts`, `src/followUp.ts`, `src/feedWatch.ts`, `src/connections/gmail.ts`, `src/eval/**`, `evals/**`,
-  `sql/**`). Other changes (UI, infra) skip it; normal CI covers them. It runs every suite (`run.ts all`).
-  Add a new agent's judgment files to the watch paths with its suite.
-- On demand: redeploy the `eval` service. For a PR, point the service at the PR branch, deploy, read the
-  run, then point it back at `main`.
-- Results: `select * from ops.eval_runs order by id desc` (the report is also in the service's deploy logs).
-  Exit 0 passed, 1 critical failure, 2 could not run.
+1. Actions → Eval → Run workflow, from `main`, with the full commit SHA (it must be on a branch of this repository).
+2. `preflight` checks the request and that the approval gate is in place. It holds no secret.
+3. The run waits. Read the commit named in the run's title, then approve or reject it. **Approving lets that commit's
+   code use the eval model key**, so review it as you would before a merge; isolation limits the damage, it doesn't make
+   unreviewed code trustworthy. Another commit needs another run and another approval. The gate checks the approver's
+   GitHub login, so a tool or agent session signed in as the owner could also approve: approve by hand, in the browser.
+4. The report is in the run summary; `results.json` is attached for 90 days. Exit 0 passed, 1 critical failure, 2 could not run.
 
-**The eval never changes the production schema.** It creates only its own result tables (`012_evals.sql`).
-The agent config a PR would deploy (a new agent, a changed prompt or model) is read by applying every
-migration inside a transaction that is then rolled back (`previewAgents`, 3 s lock timeout so it can never
-stall the live worker; on failure it falls back to the live rows). So a PR's eval sees the PR's agents while
-production keeps exactly the schema its running worker understands.
+Nothing starts it automatically. Run it for any PR that changes an agent's judgment: prompts and agent rows (`sql/`), the
+judgment code, the model wiring, the eval code or corpus.
+
+**What stops an unsafe run.** The runner refuses any database that isn't on its own machine or that already has an `ops`
+schema (a used one could score an old or edited prompt), stops if the model key is
+missing (it never quietly scores the scripted model), and has no fallback to live prompts. The workflow has read-only
+permissions, runs only from `main`, and stops if the `model-eval` environment lacks its reviewer or branch rule, lets administrators bypass them, or if the
+repository is private (GitHub may then ignore required reviewers). The repository is public, so logs and artifacts are
+too: output is checked for credentials and hosted database addresses before it is shown. That check catches accidents,
+not code written to get around it; review and the key's spending cap cover that.
+
+**Setup (owner, once).**
+- Anthropic: a workspace used only for evals, with a monthly spend limit, and one key in it.
+- GitHub: an environment `model-eval` with the owner as the only required reviewer ("prevent self-review" off, since the
+  owner also starts runs; administrator bypass off), deployment branches limited to `main`, and the key as the environment
+  secret `EVAL_ANTHROPIC_API_KEY`. Never a repository secret: any branch's workflow can read those.
+
+**Locally**, with a new, empty database each time: `DATABASE_URL=postgres://postgres@127.0.0.1:5432/evals npm run eval -- all --scripted`
+(free, scripted model). Without `--scripted` it needs `ANTHROPIC_API_KEY` and costs money.
+
+**History.** Runs #1–#84 (2026-10-30 to 2026-12-06) came from a Railway service that used the production database. They stay
+in production's `ops.eval_runs` / `ops.eval_results`, and nothing writes there any more. `evals/baselines.json` holds the
+summary scores of the last one per suite. To move a baseline, copy the run's metrics from `results.json` in a PR.
 
 CI (`scripts/test-eval.ts`) tests the machinery against the scripted model: the checks, the corpus, scoring
 with acceptable sets, recording, provenance and baselines. It never calls a paid model.

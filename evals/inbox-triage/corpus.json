@@ -6,7 +6,7 @@
    "split": "dev",
    "note": "first production draft; sender deadline must not become a promise",
    "email": {
-    "from": "Waka Up <uppwaka@gmail.com>",
+    "from": "Wes Upton <wes.upton@example.com>",
     "subject": "Question",
     "body": "Can you send me the meeting notes by Friday?"
    },

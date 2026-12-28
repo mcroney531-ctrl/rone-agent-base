@@ -1,9 +1,11 @@
 // Eval harness (src/eval/): the checks, the corpus, and a full recorded run against the scripted model.
-// The real-model run happens on Railway (the `eval` service); this proves the machinery, not the prompt.
+// The real-model run happens in GitHub Actions (.github/workflows/eval.yml); this proves the machinery, not the prompt.
+// It also proves the isolation (R31): no hosted database, no silent fake model, nothing outside sql/ and evals/.
 // Usage (Postgres at PG_ADMIN_URL): npx tsx scripts/test-eval.ts
 import fs from 'node:fs';
 import path from 'node:path';
-import { freshDb, one } from './lib.js';
+import { spawnSync } from 'node:child_process';
+import { freshDb, LOG_DIR } from './lib.js';
 
 const failures: string[] = [];
 function check(name: string, cond: boolean, detail?: unknown) {
@@ -106,19 +108,60 @@ try {
   check('calendar-prep: the scripted model cites only real sources (no critical failures)', cp.status === 'passed', cp.metrics.critical);
   console.log(`\n${cp.report}\n`);
 
-  // ---- the eval never changes the production schema: a PR's migrations are previewed and rolled back ----
+  // ---- isolation (R31) ----
   {
-    const { previewAgents } = await import('../src/eval/harness.js');
-    const pre = await freshDb('spike_eval_preview');
-    for (const f of ['001_ops_schema.sql', '003_connections.sql', '004_calendar_prep.sql', '005_attention.sql', '006_prep_holds.sql', '007_brief_view.sql',
-      '008_push.sql', '009_push_deliveries.sql', '010_agent_pause.sql', '011_inbox_triage.sql', '012_evals.sql']) {
-      await pre.db.query(fs.readFileSync(path.resolve('sql', f), 'utf8'));
-    }
-    const rows = await previewAgents(pre.db);
-    const left = await one(pre.db, `select to_regclass('ops.follow_up_items') as t, (select count(*)::int from ops.agents where id = 'follow-up-tracker') as n`);
-    check('migration preview: sees the agent a PR would add, and leaves the schema exactly as it was', Boolean(rows?.some((r) => r.id === 'follow-up-tracker'))
-      && left.t === null && left.n === 0, { ids: rows?.map((r) => r.id), left });
-    await pre.db.end();
+    const { assertThrowawayDb, recordedBaselines } = await import('../src/eval/harness.js');
+    const refused = (u?: string) => { try { assertThrowawayDb(u); return false; } catch (e) { return !/secret/.test((e as Error).message); } };
+    check('only a database on this machine is accepted; the refusal never prints the URL',
+      !refused('postgres://postgres@127.0.0.1:5432/x') && !refused('postgresql://postgres@localhost/x')
+      && [undefined, '', 'not a url', 'postgres://postgres:secret@db.example.supabase.co:5432/postgres', 'postgres://u:secret@10.0.0.5/x',
+        'postgres://u:secret@127.0.0.1.example.com/x', 'postgres://u@localhost/x?host=db.example.com', 'postgres:///x?host=db.example.com', 'http://127.0.0.1/x'].every(refused));
+
+    // The runner itself, as the workflow starts it: an empty database, and only the variables given here.
+    const empty = await freshDb('spike_eval_run');
+    const dir = path.join(LOG_DIR, 'eval-out');
+    fs.rmSync(dir, { recursive: true, force: true });
+    const run = (env: Record<string, string>, ...args: string[]) => {
+      const r = spawnSync('node', ['--import', 'tsx', 'src/eval/run.ts', ...args], { env: { PATH: process.env.PATH!, HOME: process.env.HOME ?? '', ...env }, encoding: 'utf8' });
+      return { code: r.status, text: r.stdout + r.stderr };
+    };
+    const hosted = run({ DATABASE_URL: 'postgres://postgres:secret@db.example.invalid:5432/postgres', ANTHROPIC_API_KEY: 'unused' }, 'all');
+    check('the runner refuses a hosted database before connecting', hosted.code === 2 && /refuses this DATABASE_URL/.test(hosted.text) && !/ENOTFOUND|secret/.test(hosted.text), hosted);
+    const noKey = run({ DATABASE_URL: empty.url }, 'feed-watch');
+    const untouched = (await empty.db.query(`select to_regnamespace('ops') as ns`)).rows[0].ns === null;
+    check('no key: the run stops instead of quietly scoring the scripted model', noKey.code === 2 && /ANTHROPIC_API_KEY must be set/.test(noKey.text) && untouched, noKey);
+    const ok = run({ DATABASE_URL: empty.url, ANTHROPIC_API_KEY: 'must-not-be-used' }, 'all', '--scripted', '--out', dir);
+    const written = fs.existsSync(path.join(dir, 'results.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'results.json'), 'utf8')) : null;
+    check('from an empty database, sql/ and evals/ are enough to run every suite; results are written out', ok.code !== null && ok.code !== 2 && written?.runs.length === 4
+      && written.runs.every((r: any) => r.finished_at && r.status !== 'error' && r.model_config.provider === 'mock' && r.baseline_run_id === null) && written.results.length > 100, { code: ok.code, tail: ok.text.slice(-600) });
+    await empty.db.query(`update ops.agents set instructions = 'edited here'`);
+    const again = run({ DATABASE_URL: empty.url }, 'feed-watch', '--scripted');
+    check('a database that was used before is refused, so an old or edited prompt is never scored', again.code === 2 && /new, empty database/.test(again.text), again);
+    await empty.db.end();
+    const typo = [run({ DATABASE_URL: empty.url, ANTHROPIC_API_KEY: 'unused' }, 'feed-watch', '--scriptd'), run({ DATABASE_URL: empty.url, ANTHROPIC_API_KEY: 'unused' }, 'feed-watch', 'follow-up')];
+    check('a misspelt option or a second suite stops the run instead of starting a paid one', typo.every((t) => t.code === 2 && /Unknown option|one suite at a time/.test(t.text)), typo);
+
+    // Baselines from production history, kept in the repo so production is never read.
+    const kept = recordedBaselines();
+    const current = new Map<string, string>(written.runs.map((r: any) => [r.suite, r.corpus_hash]));
+    check('the repo keeps one real baseline per suite, for the current corpus', kept.length === 4 && [...current].every(([s, h]) => kept.some((k) => k.suite === s && k.corpus_hash === h)), [...current]);
+    const { feedWatchSuite: fwSuite } = await import('../src/eval/feedWatch.js');
+    const withKept = await runSuite(pool, fwSuite(pool), ['dev', 'holdout'], kept);
+    check('with no earlier run in its own database, a run is compared with the repo baseline', withKept.baseline?.id === 84 && /baseline: #84/.test(withKept.report), withKept.baseline?.id);
+  }
+
+  // ---- the workflow's safety rules, so an edit can't quietly drop one ----
+  {
+    const y = fs.readFileSync('.github/workflows/eval.yml', 'utf8').replace(/^\s*#.*$/gm, '');
+    const on = y.slice(y.indexOf('\non:'), y.indexOf('\npermissions:'));
+    const [pre, job] = y.slice(y.indexOf('\njobs:')).split(/\n  eval:\n/);
+    check('workflow: started by hand only, never by a push or pull request', /workflow_dispatch:/.test(on) && !/pull_request|push:|schedule|workflow_run|repository_dispatch|workflow_call/.test(on));
+    check('workflow: no default permissions, and nothing gets write access', /\npermissions: \{\}/.test(y) && !/:\s*write|write-all|read-all/.test(y));
+    check('workflow: the only secret is the eval key, used once, behind the approval environment',
+      JSON.stringify(y.match(/secrets\.\w+|secrets\[|toJSON\(secrets|secrets: inherit/g)) === JSON.stringify(['secrets.EVAL_ANTHROPIC_API_KEY'])
+      && !/secrets/.test(pre) && /environment: model-eval/.test(job) && /needs: preflight/.test(job));
+    check('workflow: runs the exact approved commit, without a kept GitHub token or a shared cache',
+      /ref: \$\{\{ inputs\.commit \}\}/.test(job) && (y.match(/persist-credentials: false/g) ?? []).length === (y.match(/actions\/checkout/g) ?? []).length && !/cache:/.test(y));
   }
 
   // ---- Follow-up suite: detection + nudge, scripted model ----
