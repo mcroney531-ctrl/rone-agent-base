@@ -134,7 +134,12 @@ try {
     const written = fs.existsSync(path.join(dir, 'results.json')) ? JSON.parse(fs.readFileSync(path.join(dir, 'results.json'), 'utf8')) : null;
     check('from an empty database, sql/ and evals/ are enough to run every suite; results are written out', ok.code !== null && ok.code !== 2 && written?.runs.length === 4
       && written.runs.every((r: any) => r.finished_at && r.status !== 'error' && r.model_config.provider === 'mock' && r.baseline_run_id === null) && written.results.length > 100, { code: ok.code, tail: ok.text.slice(-600) });
+    await empty.db.query(`update ops.agents set instructions = 'edited here'`);
+    const again = run({ DATABASE_URL: empty.url }, 'feed-watch', '--scripted');
+    check('a database that was used before is refused, so an old or edited prompt is never scored', again.code === 2 && /new, empty database/.test(again.text), again);
     await empty.db.end();
+    const typo = [run({ DATABASE_URL: empty.url, ANTHROPIC_API_KEY: 'unused' }, 'feed-watch', '--scriptd'), run({ DATABASE_URL: empty.url, ANTHROPIC_API_KEY: 'unused' }, 'feed-watch', 'follow-up')];
+    check('a misspelt option or a second suite stops the run instead of starting a paid one', typo.every((t) => t.code === 2 && /Unknown option|one suite at a time/.test(t.text)), typo);
 
     // Baselines from production history, kept in the repo so production is never read.
     const kept = recordedBaselines();

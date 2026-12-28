@@ -82,15 +82,17 @@ run, the schema and prompts come from this commit's `sql/`, the scenarios from `
 2. `preflight` checks the request and that the approval gate is in place. It holds no secret.
 3. The run waits. Read the commit named in the run's title, then approve or reject it. **Approving lets that commit's
    code use the eval model key**, so review it as you would before a merge; isolation limits the damage, it doesn't make
-   unreviewed code trustworthy. Another commit needs another run and another approval.
+   unreviewed code trustworthy. Another commit needs another run and another approval. The gate checks the approver's
+   GitHub login, so a tool or agent session signed in as the owner could also approve: approve by hand, in the browser.
 4. The report is in the run summary; `results.json` is attached for 90 days. Exit 0 passed, 1 critical failure, 2 could not run.
 
 Nothing starts it automatically. Run it for any PR that changes an agent's judgment: prompts and agent rows (`sql/`), the
 judgment code, the model wiring, the eval code or corpus.
 
-**What stops an unsafe run.** The runner refuses any database that isn't on its own machine, stops if the model key is
+**What stops an unsafe run.** The runner refuses any database that isn't on its own machine or that already has an `ops`
+schema (a used one could score an old or edited prompt), stops if the model key is
 missing (it never quietly scores the scripted model), and has no fallback to live prompts. The workflow has read-only
-permissions, runs only from `main`, and stops if the `model-eval` environment lacks its reviewer or branch rule or if the
+permissions, runs only from `main`, and stops if the `model-eval` environment lacks its reviewer or branch rule, lets administrators bypass them, or if the
 repository is private (GitHub may then ignore required reviewers). The repository is public, so logs and artifacts are
 too: output is checked for credentials and hosted database addresses before it is shown. That check catches accidents,
 not code written to get around it; review and the key's spending cap cover that.
@@ -101,7 +103,7 @@ not code written to get around it; review and the key's spending cap cover that.
   owner also starts runs; administrator bypass off), deployment branches limited to `main`, and the key as the environment
   secret `EVAL_ANTHROPIC_API_KEY`. Never a repository secret: any branch's workflow can read those.
 
-**Locally**, with a throwaway Postgres: `DATABASE_URL=postgres://postgres@127.0.0.1:5432/evals npm run eval -- all --scripted`
+**Locally**, with a new, empty database each time: `DATABASE_URL=postgres://postgres@127.0.0.1:5432/evals npm run eval -- all --scripted`
 (free, scripted model). Without `--scripted` it needs `ANTHROPIC_API_KEY` and costs money.
 
 **History.** Runs #1–#84 (2026-10-30 to 2026-12-06) came from a Railway service that used the production database. They stay

@@ -55,6 +55,7 @@ jobs:
           gh api "$env" > "$RUNNER_TEMP/env.json" || stop "The model-eval environment does not exist or can't be read."
           jq -e --arg o "$OWNER" '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[].reviewer.login] == [$o]' \
             "$RUNNER_TEMP/env.json" > /dev/null || stop "model-eval must have the repository owner as its only required reviewer."
+          jq -e '.can_admins_bypass != true' "$RUNNER_TEMP/env.json" > /dev/null || stop "model-eval must not let administrators bypass its rules."
           gh api "$env/deployment-branch-policies" > "$RUNNER_TEMP/branches.json" || stop "model-eval must be limited to selected branches."
           jq -e '[.branch_policies[].name] == ["main"]' "$RUNNER_TEMP/branches.json" > /dev/null || stop "model-eval must be limited to main."
           {
@@ -84,7 +85,7 @@ jobs:
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
-      # No dependency cache: this job runs on main's behalf, and unmerged code must not be able to fill main's cache.
+      # No dependency cache: this job runs on main's behalf and shouldn't write unmerged dependencies into main's cache.
       - uses: actions/setup-node@v4
         with:
           node-version: 22

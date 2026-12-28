@@ -6,6 +6,7 @@
 // Exit code: 0 passed, 1 a critical invariant failed (BLOCK), 2 an eval could not run.
 import fs from 'node:fs';
 import path from 'node:path';
+import { parseArgs } from 'node:util';
 import { pool } from '../db.js'; // lazy: nothing connects until the first query, after the guard below
 import { assertThrowawayDb, buildSchema, recordedBaselines, runSuite, type Split, type Suite } from './harness.js';
 import { inboxTriageSuite } from './inboxTriage.js';
@@ -21,15 +22,14 @@ const SUITES: Record<string, (db: pg.Pool) => Suite> = {
   'feed-watch': (db) => feedWatchSuite(db),
 };
 
-const args = process.argv.slice(2);
-const opt = (name: string) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
-const name = args[0] && !args[0].startsWith('--') ? args[0] : 'all';
-const split = opt('--split') ?? 'all';
-const scripted = args.includes('--scripted');
-const out = opt('--out');
-
 let code = 0;
 try {
+  // Strict: a misspelt option must stop the run, not start a different (paid) one.
+  const { values: { split, scripted, out }, positionals: [name = 'all', ...extra] } = parseArgs({
+    allowPositionals: true,
+    options: { split: { type: 'string', default: 'all' }, scripted: { type: 'boolean', default: false }, out: { type: 'string' } },
+  });
+  if (extra.length) throw new Error(`one suite at a time, or all; got also: ${extra.join(' ')}`);
   assertThrowawayDb(process.env.DATABASE_URL);
   if (scripted) delete process.env.ANTHROPIC_API_KEY;
   else if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY must be set for a real-model eval (or pass --scripted)');

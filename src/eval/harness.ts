@@ -56,8 +56,13 @@ export function assertThrowawayDb(url: string | undefined): void {
   }
 }
 
-/** Builds the schema and agent rows from sql/ alone. Any failure stops the eval: there is nothing to fall back to. */
+/**
+ * Builds the schema and agent rows from sql/ alone. Any failure stops the eval: there is nothing to fall back to.
+ * The database must be new: migrations don't overwrite rows that exist, so a used one could score an old or edited prompt.
+ */
 export async function buildSchema(db: pg.Pool): Promise<void> {
+  const { rows: [{ used }] } = await db.query(`select to_regnamespace('ops') is not null as used`);
+  if (used) throw new Error('eval needs a new, empty database; this one already has an ops schema');
   const dir = new URL('../../sql/', import.meta.url);
   const files = fs.readdirSync(dir).filter((f) => /^\d{3}_.*\.sql$/.test(f)).sort();
   // 002 is views over DBOS's own tables, which an eval doesn't have; it changes no agent row.
